@@ -215,7 +215,7 @@ function newGame(cfg) {
     name: cfg.name,
     pos: cfg.pos,
     clubId: cfg.clubId,
-    girl: { name: cfg.girlName, meter: 32 },
+    girl: { name: cfg.girlName, meter: 32, status: 'sevgili', tension: 8, pending: null, scenes: 0, history: [] },
     stats: startStats(cfg.pos),
     age: 18,
     money: 30000,
@@ -258,7 +258,7 @@ function startMatch() {
   for (let i = 0; i < 3; i++) m.push(bag.splice(ri(0, bag.length - 1), 1)[0]);
   matchState = {
     oppId: opp.id, focus: pendingFocus, idx: 0, moments: m,
-    gol: 0, asist: 0, rating: 6.0, lines: [], last: null, done: false,
+    gol: 0, asist: 0, team: 0, rating: 6.0, lines: [], last: null, done: false,
     result: null,
   };
   activeTab = 'mac';
@@ -278,15 +278,15 @@ function chooseOption(i) {
     - (opp.prestige - c.prestige) / 250;
   if (o.stat === 'sut' && hasBug('shot')) chance -= 0.18;
   if (o.stat === 'pas' && hasBug('pass')) chance -= 0.12;
-  if (S.girl.meter < 25) chance -= 0.05;
+  chance += girlChance();
   chance = clamp(chance, 0.08, 0.90);
 
   const ok = Math.random() < chance;
   let line = ok ? o.ok : o.fail;
   let gainTxt = '';
   if (ok) {
-    if (o.gain === 'gol') { ms.gol++; gainTxt = '⚽ GOL'; }
-    else if (o.gain === 'asist') { ms.asist++; gainTxt = '🅰️ ASİST'; }
+    if (o.gain === 'gol') { ms.gol++; ms.team++; gainTxt = '⚽ GOL'; }
+    else if (o.gain === 'asist') { ms.asist++; ms.team++; gainTxt = '🅰️ ASİST · TAKIM GOLÜ'; }
     else { gainTxt = '👍 OLUMLU'; }
     ms.rating += rnd(0.7, 1.3);
   } else {
@@ -307,7 +307,7 @@ function finishMatch() {
   const opp = club(ms.oppId);
   const f = ms.focus;
 
-  let team = ms.gol + (Math.random() < 0.32 ? 1 : 0) + (f === 'hucum' && Math.random() < 0.45 ? 1 : 0);
+  let team = ms.team + (Math.random() < 0.25 ? 1 : 0) + (f === 'hucum' && Math.random() < 0.35 ? 1 : 0);
   let against = clamp(ri(0, 2) + (f === 'hucum' ? 1 : f === 'savunma' ? -1 : 0)
     + (opp.prestige - c.prestige > 6 ? 1 : 0), 0, 6);
 
@@ -335,10 +335,18 @@ function finishMatch() {
   S.stamina = clamp(S.stamina + (hasBug('stamina') ? 12 : 25), 0, 100);
   S.weekUsage = { train: 0, rest: 0 };
 
-  if (!hasBug('love')) S.girl.meter = clamp(S.girl.meter - 1, 0, 100);
+  const girl = S.girl;
+  if (!hasBug('love')) {
+    girl.meter = clamp(girl.meter - 1, 0, 100);
+    girl.tension = clamp(girl.tension + (girl.meter < 40 ? 4 : 2), 0, 100);
+  }
+  if (girl.status === 'ara') S.morale = clamp(S.morale - 3, 0, 100);
+  if (girl.status === 'nisanli' && !hasBug('morale')) S.morale = clamp(S.morale + 2, 0, 100);
+  if (S.season.week <= TOTAL_WEEKS) maybeRelScene();
 
   addLog('🗓️ Hafta ' + S.season.week + ': ' + c.name + ' ' + team + '-' + against + ' ' + opp.name
-    + ' · Reyting ' + ms.rating.toFixed(1) + (ms.gol ? ' · ' + ms.gol + ' gol' : ''), win ? 'good' : '');
+    + ' · Reyting ' + ms.rating.toFixed(1)
+    + (ms.gol ? ' · ' + ms.gol + ' gol' : '') + (ms.asist ? ' · ' + ms.asist + ' asist' : ''), win ? 'good' : '');
 
   patchBugAfterMatch();
   checkObjectives();
@@ -503,22 +511,226 @@ function train(stat) {
 }
 
 const DATES = {
-  mesaj:  { label: 'Mesaj at',              icon: '💬', cost: 0,     energy: 2,  meter: 4,  txt: 'Güzel bir sohbet oldu.' },
-  sinema: { label: 'Sinemaya git',          icon: '🎬', cost: 2500,  energy: 8,  meter: 9,  txt: 'Film keyifliydi, el ele yürüdünüz.' },
-  cicek:  { label: 'Çiçek al',              icon: '💐', cost: 6000,  energy: 1,  meter: 7,  txt: 'Çiçekleri çok sevdi.' },
-  tatil:  { label: 'Hafta sonu kaçamağı',   icon: '🏝️', cost: 45000, energy: 18, meter: 20, txt: 'Unutulmaz bir hafta sonu.' },
+  mesaj:  { label: 'Mesaj at',              icon: '💬', cost: 0,     energy: 2,  meter: 4,  tension: -6,  txt: 'Güzel bir sohbet oldu.' },
+  sinema: { label: 'Sinemaya git',          icon: '🎬', cost: 2500,  energy: 8,  meter: 9,  tension: -12, txt: 'Film keyifliydi, el ele yürüdünüz.' },
+  cicek:  { label: 'Çiçek al',              icon: '💐', cost: 6000,  energy: 1,  meter: 7,  tension: -14, txt: 'Çiçekleri çok sevdi.' },
+  tatil:  { label: 'Hafta sonu kaçamağı',   icon: '🏝️', cost: 45000, energy: 18, meter: 20, tension: -35, txt: 'Unutulmaz bir hafta sonu.' },
 };
 function goDate(key) {
   const d = DATES[key];
   if (!d) return;
+  if (S.girl.pending) { toast('Önce ' + S.girl.name + ' ile konuşmalısın.'); return; }
+  if (S.girl.status === 'ara') { toast('Ara verdiniz. Önce gönlünü al.'); return; }
   if (S.money < d.cost) { toast('Yeterli paran yok (€' + fmt(d.cost) + ').'); return; }
   if (S.stamina < d.energy) { toast('Çok yorgunsun, önce dinlen.'); return; }
   S.money -= d.cost;
   S.stamina = clamp(S.stamina - d.energy, 0, 100);
   S.girl.meter = clamp(S.girl.meter + d.meter, 0, 100);
+  S.girl.tension = clamp(S.girl.tension + (d.tension || 0), 0, 100);
   S.morale = clamp(S.morale + Math.round(d.meter / 2), 0, 100);
   addLog('💚 ' + S.girl.name + ': ' + d.txt + ' (+' + d.meter + ' ilişki)');
   toast('İlişki +' + d.meter);
+  save();
+  render();
+}
+
+/* ---------------- ilişki sahneleri (kıskançlık / kavga / ayrılık / evlilik) ---------------- */
+const REL_SCENES = {
+  jeo: {
+    icon: '👀', kind: 'kıskançlık', title: 'Kıskançlık krizi',
+    text: 'Eski takım arkadaşınla çekilen fotoğrafın altına yorumlar gelmiş. {name} gördü, suratı asık ve telefonu elinde bekliyor.',
+    opts: [
+      { label: 'Otur, sakin sakin anlat', meter: 9, tension: -20, morale: 2, txt: 'Açık açık konuştun, içi rahatladı.' },
+      { label: '“Saçmalama” de, konuyu kapat', meter: -13, tension: 18, morale: -4, txt: 'Tartışma büyüdü, gece küslük oldu.' },
+      { label: 'Telefonu göster, güven ver', meter: 5, tension: -12, morale: 1, txt: 'Telefonu gösterdin, güven tazelendi.' },
+    ],
+  },
+  kavga: {
+    icon: '💥', kind: 'kavga', title: 'Büyük kavga',
+    text: 'Antrenman yüzünden yine planı iptal ettin. {name} birikmiş her şeyi yüzüne söylüyor, sesi yükseldi.',
+    opts: [
+      { label: 'Özür dile, yeni bir plan yap', meter: 12, tension: -30, morale: 2, energy: 4, txt: 'Gönlünü aldın, barıştınız.' },
+      { label: '“Kariyerim her şeyden önce gelir” de', meter: -18, tension: 20, morale: -6, txt: 'Kavga büyüdü, kapıyı çarpıp çıktı.' },
+      { label: 'Çiçek al, kapısına git', meter: 16, tension: -26, morale: 3, cost: 5000, txt: 'Çiçeklerle kapıya gittin, sarıldınız.' },
+    ],
+  },
+  ayrilik: {
+    icon: '💔', kind: 'ayrılık', title: 'Ayrılık konuşması',
+    text: '{name} “Böyle yürümüyor, biraz ara verelim” diyor. Gözleri dolu, cümlesini bitirmekte zorlanıyor.',
+    opts: [
+      { label: 'Savaş, ilişkiyi kurtarmaya çalış', special: 'fight' },
+      { label: 'Anlayışla karşıla, ara verin', special: 'break' },
+      { label: '“Seni bırakmam” de, söz ver', meter: 8, tension: -15, morale: -2, txt: 'Sözüne inanmak istiyor, henüz karar vermedi.' },
+    ],
+  },
+  evlilik: {
+    icon: '💍', kind: 'evlilik', title: 'Evlilik teklifi',
+    text: '{name} ile geleceğini düşünüyorsun. Cebinde yüzük için ayırdığın para var. Doğru an mı?',
+    opts: [
+      { label: 'Diz çök, teklif et', special: 'propose' },
+      { label: 'Henüz erken, ertele', meter: -4, tension: 6, morale: -1, txt: 'Erteledin. Bir şey söylemedi ama biraz bozuldu.' },
+    ],
+  },
+};
+
+function relStatusText() {
+  const g = S.girl;
+  if (g.status === 'ara') return '💔 Ara verildi';
+  if (g.status === 'nisanli') return '💍 Nişanlı';
+  if (g.meter >= 85) return '❤️ Çok aşık';
+  if (g.meter >= 65) return '❤️ Aşık';
+  if (g.meter >= 45) return '💞 Sevgili';
+  if (g.meter >= 25) return '💛 Flört';
+  return '😐 Uzaklaşıyor';
+}
+
+function girlChance() {
+  const g = S.girl;
+  if (!g) return 0;
+  let c = 0;
+  if (g.status === 'ara') c -= 0.09;
+  else if (g.status === 'nisanli') c += 0.04;
+  else if (g.meter >= 65) c += 0.02;
+  else if (g.meter < 25) c -= 0.05;
+  if (g.pending === 'kavga') c -= 0.03;
+  if (g.tension >= 60) c -= 0.03;
+  return c;
+}
+
+function relEffectText() {
+  const c = girlChance();
+  if (c > 0.005) return 'Moral desteği: maçlarda +%' + Math.round(c * 100) + ' başarı, moral her maç biraz artıyor.';
+  if (c < -0.005) return 'Kötü gidiş: maçlarda %' + Math.round(c * 100) + ' başarı, moral düzenli düşüyor.';
+  return 'İlişki dengede, ekstra etki yok.';
+}
+
+function maybeRelScene() {
+  const g = S.girl;
+  if (!g || g.pending || g.status === 'ara') return null;
+  let key = null;
+  if (g.meter <= 14) key = 'ayrilik';
+  else if (g.tension >= 70) key = 'kavga';
+  else if (g.tension >= 25 && Math.random() < 0.35) key = 'jeo';
+  if (!key) return null;
+  g.pending = key;
+  addLog('💬 ' + g.name + ' · ' + REL_SCENES[key].title + ': ilişki sekmesinden konuşmalısın.', 'err');
+  return key;
+}
+
+function optMeta(o) {
+  if (o.special === 'fight') return 'riskli · kaybederseniz ara verirsiniz';
+  if (o.special === 'break') return 'ilişki biter · moral -8';
+  if (o.special === 'propose') return '€60.000 yüzük · nişan';
+  const b = [];
+  if (o.meter) b.push('ilişki ' + (o.meter > 0 ? '+' : '') + o.meter);
+  if (o.tension) b.push('gerginlik ' + (o.tension > 0 ? '+' : '') + o.tension);
+  if (o.morale) b.push('moral ' + (o.morale > 0 ? '+' : '') + o.morale);
+  if (o.cost) b.push('€' + fmt(o.cost));
+  if (o.energy) b.push('-' + o.energy + ' enerji');
+  return b.join(' · ');
+}
+
+function resolveRelScene(i) {
+  const g = S.girl;
+  const key = g.pending;
+  if (!key) return;
+  const sc = REL_SCENES[key];
+  const o = sc && sc.opts[i];
+  if (!o) return;
+  if (o.cost && S.money < o.cost) { toast('Yeterli paran yok (€' + fmt(o.cost) + ').'); return; }
+  if (o.energy && S.stamina < o.energy) { toast('Çok yorgunsun, önce dinlen.'); return; }
+  if (o.special === 'propose' && S.money < 60000) { toast('Yüzük için €60.000 gerekiyor.'); return; }
+  if (o.cost) S.money -= o.cost;
+  if (o.energy) S.stamina = clamp(S.stamina - o.energy, 0, 100);
+
+  let txt = o.txt;
+  let kind = '';
+  if (o.special === 'fight') {
+    const ch = clamp(0.45 + g.meter / 250 + S.morale / 500 - g.tension / 400, 0.15, 0.9);
+    if (Math.random() < ch) {
+      g.meter = clamp(g.meter + 14, 0, 100);
+      g.tension = clamp(g.tension - 35, 0, 100);
+      S.morale = clamp(S.morale + 3, 0, 100);
+      txt = 'Elini tuttun, “bunu beraber çözeceğiz” dedin. Kaldı.';
+      kind = 'good';
+    } else {
+      g.status = 'ara';
+      g.meter = clamp(g.meter - 5, 0, 100);
+      g.tension = clamp(g.tension - 10, 0, 100);
+      S.morale = clamp(S.morale - 10, 0, 100);
+      txt = 'Çok geç kalmışsın. Valizini alıp gitti, ara verdiniz.';
+      kind = 'err';
+    }
+  } else if (o.special === 'break') {
+    g.status = 'ara';
+    g.tension = clamp(g.tension - 20, 0, 100);
+    S.morale = clamp(S.morale - 8, 0, 100);
+    txt = 'Ara veriyorsunuz. Onu özleyeceksin, maçlara konsantre olmak zorlaşacak.';
+    kind = 'err';
+  } else if (o.special === 'propose') {
+    S.money -= 60000;
+    g.status = 'nisanli';
+    g.meter = 100;
+    g.tension = 0;
+    S.morale = clamp(S.morale + 12, 0, 100);
+    txt = 'Diz çöktün, “evet” dedi. Artık tribünde onu görünce daha rahat oynuyorsun.';
+    kind = 'good';
+  } else {
+    g.meter = clamp(g.meter + (o.meter || 0), 0, 100);
+    g.tension = clamp(g.tension + (o.tension || 0), 0, 100);
+    S.morale = clamp(S.morale + (o.morale || 0), 0, 100);
+    kind = (o.meter || 0) < 0 ? 'err' : '';
+  }
+  g.pending = null;
+  g.scenes = (g.scenes || 0) + 1;
+  if (!g.history) g.history = [];
+  g.history.unshift({ title: sc.title, txt: txt });
+  g.history = g.history.slice(0, 4);
+  addLog('💚 ' + g.name + ' · ' + sc.title + ': ' + txt, kind);
+  toast(sc.title + ' çözüldü');
+  save();
+  render();
+}
+
+function proposeReqs() {
+  const g = S.girl;
+  return [
+    { t: 'İlişki 85+', ok: g.meter >= 85, have: Math.round(g.meter) },
+    { t: 'Gerginlik 40 altı', ok: g.tension < 40, have: Math.round(g.tension) },
+    { t: 'Kariyerde 10 gol', ok: S.career.gol >= 10, have: S.career.gol },
+    { t: '€60.000 birikim', ok: S.money >= 60000, have: '€' + fmt(S.money) },
+  ];
+}
+function canPropose() {
+  const g = S.girl;
+  return !g.pending && g.status === 'sevgili' && proposeReqs().every((r) => r.ok);
+}
+function openProposal() {
+  if (!canPropose()) { toast('Evlilik için şartlar tamam değil.'); return; }
+  S.girl.pending = 'evlilik';
+  save();
+  render();
+}
+
+function winBack() {
+  const g = S.girl;
+  if (g.status !== 'ara') return;
+  if (S.stamina < 8) { toast('Enerjin yok, önce dinlen.'); return; }
+  S.stamina = clamp(S.stamina - 8, 0, 100);
+  const ch = clamp(0.35 + g.meter / 180 + S.morale / 600, 0.2, 0.9);
+  if (Math.random() < ch) {
+    g.status = 'sevgili';
+    g.meter = clamp(g.meter + 18, 25, 100);
+    g.tension = 20;
+    S.morale = clamp(S.morale + 6, 0, 100);
+    addLog('💚 ' + g.name + ' geri döndü. Barıştınız.', 'good');
+    toast('Barıştınız!');
+  } else {
+    g.meter = clamp(g.meter + 7, 0, 70);
+    g.tension = clamp(g.tension - 5, 0, 100);
+    addLog('📱 ' + g.name + ' mesajına cevap verdi ama henüz hazır değil. (+7 ilişki)');
+    toast('Yaklaştın ama henüz değil (+7)');
+  }
   save();
   render();
 }
@@ -621,7 +833,7 @@ function renderTabs() {
     { id: 'kariyer', ic: '👤', t: 'Kariyer' },
     { id: 'mac', ic: '⚽', t: 'Maç' },
     { id: 'transfer', ic: '🔁', t: 'Transfer', dot: S.offers.length > 0 },
-    { id: 'iliski', ic: '💚', t: 'İlişki' },
+    { id: 'iliski', ic: '💚', t: 'İlişki', dot: !!(S.girl && S.girl.pending) },
     { id: 'hatalar', ic: '🐞', t: 'Hatalar', dot: S.bugs.active.length > 0 },
   ];
   $('#tabs').innerHTML = tabs.map((t) =>
@@ -763,7 +975,7 @@ function viewMatchScreen() {
   return ''
   + '<div class="matchhead">'
     + '<div class="vs"><b>' + c.name + '</b><span>vs</span><b>' + opp.name + '</b></div>'
-    + '<div class="score">' + ms.gol + ' - 0</div>'
+    + '<div class="score">' + ms.team + ' - 0</div>'
     + '<div class="tiny muted">Kritik an ' + (ms.idx + 1) + '/3 · Taktik: ' + ms.focus + '</div>'
   + '</div>'
   + '<div class="moment">'
@@ -838,37 +1050,70 @@ function viewTransfer() {
 /* ---------------- ilişki ---------------- */
 function viewRelation() {
   const g = S.girl;
-  const status = g.meter >= 85 ? '💍 Nişanlı sayılırsınız'
-    : g.meter >= 65 ? '❤️ Aşık'
-    : g.meter >= 45 ? '💞 Sevgili'
-    : g.meter >= 25 ? '💛 Flört'
-    : '💔 Uzaklaşıyor';
-  const effect = g.meter >= 65 ? 'Moral desteği: maçlarda +%5 başarı'
-    : g.meter >= 25 ? 'Dengeli bir ilişki, ekstra etki yok'
-    : 'Moral düşük: maçlarda -%5 başarı, moral her hafta azalıyor';
+  const st = g.status || 'sevgili';
+  const blocked = !!g.pending || st === 'ara';
+
+  const sceneHtml = g.pending ? (function () {
+    const sc = REL_SCENES[g.pending];
+    return '<div class="card hl"><div class="card-title"><span>' + sc.icon + ' ' + sc.kind + '</span><span class="badge">olay</span></div>'
+      + '<div style="font-size:16px;font-weight:800;margin-bottom:6px">' + sc.title + '</div>'
+      + '<div class="small" style="line-height:1.55;color:#cfe0f5;margin-bottom:12px">' + sc.text.replace('{name}', esc(g.name)) + '</div>'
+      + sc.opts.map((o, i) => '<button class="opt" data-act="scene" data-arg="' + i + '">' + o.label
+        + '<span class="meta">' + optMeta(o) + '</span></button>').join('')
+    + '</div>';
+  })() : '';
 
   const btns = Object.keys(DATES).map((k) => {
     const d = DATES[k];
-    return '<button class="act" data-act="date" data-arg="' + k + '">'
+    return '<button class="act" data-act="date" data-arg="' + k + '" style="' + (blocked ? 'opacity:.45' : '') + '">'
       + '<span class="ic">' + d.icon + '</span>'
-      + '<span class="tx"><b>' + d.label + '</b><small>+' + d.meter + ' ilişki · +' + Math.round(d.meter / 2) + ' moral · -' + d.energy + ' enerji</small></span>'
+      + '<span class="tx"><b>' + d.label + '</b><small>+' + d.meter + ' ilişki · gerginlik ' + d.tension + ' · -' + d.energy + ' enerji</small></span>'
       + '<span class="cost">' + (d.cost ? '€' + fmt(d.cost) : 'ücretsiz') + '</span>'
     + '</button>';
   }).join('');
 
+  const reqs = proposeReqs();
+  const reqHtml = reqs.map((r) => '<div class="row small" style="margin-bottom:6px"><span>' + (r.ok ? '✅ ' : '⬜ ') + r.t + '</span><b class="muted">' + r.have + '</b></div>').join('');
+
+  const proposalCard = (st === 'sevgili' && !g.pending)
+    ? '<div class="card"><div class="card-title"><span>Evlilik teklifi</span><span class="tiny muted">ileri seviye</span></div>'
+      + reqHtml
+      + (reqs.every((r) => r.ok)
+        ? '<button class="btn" style="margin-top:8px" data-act="propose">💍 EVLİLİK TEKLİFİ ET</button>'
+        : '<div class="tiny muted" style="margin-top:6px;line-height:1.6">Tüm şartlar tamamlanınca teklif edebilirsin. Nişan, maçlarda kalıcı moral desteği verir.</div>')
+    + '</div>'
+    : '';
+
+  const winCard = st === 'ara'
+    ? '<div class="card hl"><div class="card-title"><span>Gönlünü al</span><span class="badge">ara</span></div>'
+      + '<div class="small muted" style="line-height:1.6;margin-bottom:10px">Ara verdiniz. Mesaj at, kapısına git, özür dile. Her deneme ilişkiyi biraz toparlar; yeterince yaklaşınca barışırsınız.</div>'
+      + '<button class="btn" data-act="winback">ONU GERİ KAZAN · -8 enerji</button>'
+    + '</div>'
+    : '';
+
+  const history = (g.history || []).slice(0, 3).map((h) =>
+    '<div class="logline" style="margin-bottom:6px"><b>' + h.title + '</b> — ' + h.txt + '</div>').join('');
+
   return ''
-  + '<div class="card hl"><div class="center" style="padding:6px 0 2px"><div class="hero">' + (g.meter >= 65 ? '❤️' : '💚') + '</div>'
+  + '<div class="card hl"><div class="center" style="padding:6px 0 2px"><div class="hero">' + (st === 'nisanli' ? '💍' : st === 'ara' ? '💔' : g.meter >= 65 ? '❤️' : '💚') + '</div>'
     + '<div style="font-size:18px;font-weight:800">' + esc(g.name) + '</div>'
-    + '<div class="small" style="color:var(--acc);margin-top:3px">' + status + '</div></div>'
+    + '<div class="small" style="color:var(--acc);margin-top:3px">' + relStatusText() + '</div></div>'
     + '<div class="lbl"><span>İlişki puanı</span><b>' + Math.round(g.meter) + ' / 100</b></div>'
     + bar(g.meter, g.meter < 30 ? 'bad' : 'purple')
-    + '<div class="tiny muted" style="margin-top:9px">' + effect + '</div>'
+    + '<div class="lbl"><span>Gerginlik</span><b>' + Math.round(g.tension) + ' / 100</b></div>'
+    + bar(g.tension, g.tension >= 60 ? 'bad' : 'blue')
+    + '<div class="tiny muted" style="margin-top:9px;line-height:1.5">' + relEffectText() + '</div>'
   + '</div>'
-  + '<div class="card"><div class="card-title"><span>Birlikte vakit geçir</span><span class="tiny muted">enerji harcar</span></div>'
+  + sceneHtml
+  + winCard
+  + (st === 'ara' ? '' : '<div class="card"><div class="card-title"><span>Birlikte vakit geçir</span><span class="tiny muted">enerji harcar</span></div>'
     + btns
-  + '</div>'
-  + '<div class="card"><div class="card-title"><span>Not</span></div>'
-    + '<div class="tiny muted" style="line-height:1.6">İlişki puanı her maçtan sonra biraz düşer. İhmal edersen moralin ve performansın etkilenir; ilgilenirsen maçlarda daha rahat oynarsın.</div>'
+    + (g.pending ? '<div class="tiny" style="color:var(--warn);margin-top:4px">Önce yukarıdaki olayı çözmelisin.</div>' : '')
+  + '</div>')
+  + proposalCard
+  + (history ? '<div class="card"><div class="card-title"><span>Son olaylar</span></div>' + history + '</div>' : '')
+  + '<div class="card"><div class="card-title"><span>Nasıl işler?</span></div>'
+    + '<div class="tiny muted" style="line-height:1.7">İlişki puanı her maçtan sonra biraz düşer; ihmal edersen gerginlik artar ve kavga, kıskançlık ya da ayrılık konuşması tetiklenir. Aşık olduğunda maçlarda küçük bir başarı desteği alırsın; kavga ve ayrılık ise performansını ve moralini düşürür. Nişan kalıcı destek verir. Tüm sahneler yetişkin içeriksizdir.</div>'
   + '</div>';
 }
 
@@ -968,7 +1213,7 @@ function renderOnboarding() {
       + starts().map((c) => '<button class="chip" data-act="pickClub" data-arg="' + c.id + '">' + c.name + '</button>').join('')
     + '</div>'
     + '<label class="f">Kız arkadaşının adı</label><input class="f" id="f-girl" value="Elif" maxlength="16" />'
-    + '<div class="tiny muted" style="margin-top:12px;line-height:1.6">Bu bir kariyer simülasyonu. İlişki özelliği moral/performans üzerinden işler; yetişkin içerik yok.</div>'
+    + '<div class="tiny muted" style="margin-top:12px;line-height:1.6">Bu bir kariyer simülasyonu. İlişki kıskançlık, kavga, ayrılık riski ve evlilik teklifi sahneleriyle moral/performans üzerinden işler; yetişkin içerik yok.</div>'
     + '<button class="btn" style="margin-top:14px" data-act="startGame">KARİYERE BAŞLA</button>'
   + '</div>';
 }
@@ -1036,6 +1281,9 @@ document.addEventListener('click', (e) => {
     save(); render(); return;
   }
   if (act === 'date') { goDate(arg); return; }
+  if (act === 'scene') { resolveRelScene(parseInt(arg, 10)); return; }
+  if (act === 'winback') { winBack(); return; }
+  if (act === 'propose') { openProposal(); return; }
   if (act === 'setTarget') { setTarget(arg); return; }
   if (act === 'talkAgent') { talkAgent(); return; }
   if (act === 'acceptOffer') { acceptOffer(parseInt(arg, 10)); return; }
@@ -1062,6 +1310,13 @@ function init() {
       if (parsed && parsed.season && parsed.stats) S = parsed;
       if (S && !S.recent) S.recent = [];
       if (S && !S.weekUsage) S.weekUsage = { train: 0, rest: 0 };
+      if (S && S.girl) {
+        if (typeof S.girl.meter !== 'number') S.girl.meter = 32;
+        if (!S.girl.status) S.girl.status = 'sevgili';
+        if (typeof S.girl.tension !== 'number') S.girl.tension = 8;
+        if (!('pending' in S.girl)) S.girl.pending = null;
+        if (!S.girl.history) S.girl.history = [];
+      }
     }
   } catch (e) { S = null; }
   if (S) { render(); } else { renderOnboarding(); }
